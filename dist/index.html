@@ -1,0 +1,1378 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartReceipt Tracker - Smart Money Tracker & Receipt OCR</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              100: '#e0e7ff',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <!-- React, ReactDOM & Babel -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Tesseract.js for In-Browser OCR -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    body {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+    }
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased min-h-screen">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+    // ==========================================
+    // 1. CONSTANTS & CATEGORY DEFINITIONS
+    // ==========================================
+    const CATEGORIES = [
+      { id: 'food', name: 'Makanan & Minuman', icon: 'Utensils', color: 'text-amber-600 bg-amber-50 border-amber-200' },
+      { id: 'groceries', name: 'Belanja Bulanan', icon: 'ShoppingCart', color: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
+      { id: 'transport', name: 'Transportasi & Bensin', icon: 'Car', color: 'text-blue-600 bg-blue-50 border-blue-200' },
+      { id: 'utilities', name: 'Tagihan & Utilitas', icon: 'Zap', color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
+      { id: 'entertainment', name: 'Hiburan & Liburan', icon: 'Film', color: 'text-purple-600 bg-purple-50 border-purple-200' },
+      { id: 'health', name: 'Kesehatan & Obat', icon: 'HeartPulse', color: 'text-rose-600 bg-rose-50 border-rose-200' },
+      { id: 'shopping', name: 'Belanja & Pakaian', icon: 'ShoppingBag', color: 'text-pink-600 bg-pink-50 border-pink-200' },
+      { id: 'income', name: 'Pemasukan / Gaji', icon: 'TrendingUp', color: 'text-teal-600 bg-teal-50 border-teal-200' },
+      { id: 'others', name: 'Lainnya', icon: 'CircleEllipsis', color: 'text-slate-600 bg-slate-50 border-slate-200' }
+    ];
+
+    const INITIAL_STORAGE_KEY = 'SMART_MONEY_TRACKER_TXS_V1';
+
+    // Mock initial demo data
+    const DEFAULT_TRANSACTIONS = [
+      {
+        id: 'tx-1',
+        title: 'Indomaret Point Stasiun',
+        category: 'groceries',
+        type: 'expense',
+        amount: 58500,
+        date: new Date(Date.now() - 86400000).toISOString().split('T')[0],
+        notes: 'Air mineral, roti, kopi botol',
+        source: 'ocr'
+      },
+      {
+        id: 'tx-2',
+        title: 'Gaji Bulanan Software Dev',
+        category: 'income',
+        type: 'income',
+        amount: 14500000,
+        date: new Date(Date.now() - 3 * 86400000).toISOString().split('T')[0],
+        notes: 'Payroll Masuk',
+        source: 'manual'
+      },
+      {
+        id: 'tx-3',
+        title: 'SPBU Shell Gatot Subroto',
+        category: 'transport',
+        type: 'expense',
+        amount: 150000,
+        date: new Date(Date.now() - 4 * 86400000).toISOString().split('T')[0],
+        notes: 'V-Power 10 Liter',
+        source: 'ocr'
+      }
+    ];
+
+    // ==========================================
+    // 2. UTILS: IMAGE PRE-PROCESSING (CANVAS)
+    // ==========================================
+    const preprocessImage = (imageFile) => {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+
+            // 1. Resize: batasi max dimension 1600px agar OCR cepat & akurat
+            const MAX_DIMENSION = 1600;
+            let width = img.width;
+            let height = img.height;
+
+            if (width > height && width > MAX_DIMENSION) {
+              height = Math.round((height * MAX_DIMENSION) / width);
+              width = MAX_DIMENSION;
+            } else if (height > MAX_DIMENSION) {
+              width = Math.round((width * MAX_DIMENSION) / height);
+              height = MAX_DIMENSION;
+            }
+
+            canvas.width = width;
+            canvas.height = height;
+
+            // Draw image ke canvas
+            ctx.drawImage(img, 0, 0, width, height);
+
+            // 2. Image Grayscale & High-Contrast adjustment
+            const imgData = ctx.getImageData(0, 0, width, height);
+            const data = imgData.data;
+
+            // Simple contrast factor
+            const contrast = 35; // boost contrast by 35%
+            const factor = (259 * (contrast + 255)) / (255 * (259 - contrast));
+
+            for (let i = 0; i < data.length; i += 4) {
+              // Luma Grayscale formula
+              const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+              // Apply contrast
+              const adjusted = factor * (gray - 128) + 128;
+              const finalColor = Math.min(255, Math.max(0, adjusted));
+
+              data[i] = finalColor;     // R
+              data[i + 1] = finalColor; // G
+              data[i + 2] = finalColor; // B
+            }
+
+            ctx.putImageData(imgData, 0, 0);
+
+            resolve({
+              processedDataUrl: canvas.toDataURL('image/jpeg', 0.88),
+              originalDataUrl: e.target.result,
+              width,
+              height
+            });
+          };
+          img.onerror = reject;
+          img.src = e.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(imageFile);
+      });
+    };
+
+    // ==========================================
+    // 3. UTILS: RECEIPT OCR REGEX & HEURISTIC PARSER
+    // ==========================================
+    const parseReceiptText = (rawText) => {
+      if (!rawText || typeof rawText !== 'string') {
+        return {
+          merchant: 'Struk Belanja',
+          amount: 0,
+          date: new Date().toISOString().split('T')[0],
+          category: 'groceries',
+          confidence: 0,
+          rawLines: []
+        };
+      }
+
+      const lines = rawText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0);
+
+      // --- A. Ekstraksi Merchant (Heuristik Nama Merchant) ---
+      let merchant = '';
+      const ignoreWords = ['SELAMAT DATANG', 'STRUK', 'RECEIPT', 'NPWP', 'KASIR', 'INVOICE', 'ORDER', 'TABEL', 'POS', 'TRANSAKSI', 'TANGGAL'];
+      
+      // Ambil 4 baris teratas yang valid dan bukan ignore words
+      for (let i = 0; i < Math.min(lines.length, 5); i++) {
+        const lineUpper = lines[i].toUpperCase();
+        const containsIgnore = ignoreWords.some((w) => lineUpper.includes(w));
+        const hasValidChars = /^[A-Za-z0-9\s&.',-]{3,}$/.test(lines[i]);
+        
+        if (!containsIgnore && hasValidChars && lines[i].length > 3) {
+          // Bersihkan karakter aneh
+          merchant = lines[i].replace(/[|\\_{}\[\]]/g, '').trim();
+          break;
+        }
+      }
+      if (!merchant) merchant = 'Struk Belanja';
+
+      // --- B. Ekstraksi Tanggal (Multi-pattern IDN/ISO/ENG) ---
+      let date = new Date().toISOString().split('T')[0];
+      const datePatterns = [
+        // DD/MM/YYYY atau DD-MM-YYYY atau DD.MM.YYYY
+        /\b(0?[1-9]|[12][0-9]|3[01])[\/\-\.](0?[1-9]|1[0-2])[\/\-\.](20\d{2}|\d{2})\b/,
+        // YYYY-MM-DD
+        /\b(20\d{2})[\/\-\.](0?[1-9]|1[0-2])[\/\-\.](0?[1-9]|[12][0-9]|3[01])\b/,
+        // DD Mon YYYY (contoh: 17 Ags 2026, 12 Jan 2025)
+        /\b(0?[1-9]|[12][0-9]|3[01])\s+(Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Ags|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+(20\d{2}|\d{2})\b/i
+      ];
+
+      for (const line of lines) {
+        let matched = false;
+        for (const pattern of datePatterns) {
+          const match = line.match(pattern);
+          if (match) {
+            try {
+              if (pattern === datePatterns[0]) {
+                const day = match[1].padStart(2, '0');
+                const month = match[2].padStart(2, '0');
+                let year = match[3];
+                if (year.length === 2) year = '20' + year;
+                date = `${year}-${month}-${day}`;
+              } else if (pattern === datePatterns[1]) {
+                const year = match[1];
+                const month = match[2].padStart(2, '0');
+                const day = match[3].padStart(2, '0');
+                date = `${year}-${month}-${day}`;
+              }
+              matched = true;
+              break;
+            } catch (e) {
+              console.warn('Date parse fallback error:', e);
+            }
+          }
+        }
+        if (matched) break;
+      }
+
+      // --- C. Ekstraksi Total Nominal (Pola Harga Indonesia) ---
+      let detectedAmount = 0;
+      const totalKeywords = [
+        'TOTAL AKHIR',
+        'GRAND TOTAL',
+        'TOTAL HARGA',
+        'TOTAL BELANJA',
+        'TOTAL',
+        'HARGA JUAL',
+        'JUMLAH',
+        'TAGIHAN',
+        'SUBTOTAL',
+        'BAYAR',
+        'CASH',
+        'TUNAI',
+        'DEBIT',
+        'QRIS'
+      ];
+
+      // Regex Helper untuk menormalisasi string nominal (misal: "Rp 125.000,00" atau "58,500" atau "75000")
+      const extractNumbersFromString = (str) => {
+        // Ambil token angka dengan titik/koma
+        const numRegex = /(?:Rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?|\d+)/gi;
+        const matches = [];
+        let m;
+        while ((m = numRegex.exec(str)) !== null) {
+          const rawNum = m[1];
+          if (!rawNum) continue;
+          
+          // Normalisasi titik & koma
+          let cleaned = rawNum.replace(/\s+/g, '');
+          
+          // Kasus format Indonesia: 150.000 atau 150.000,00
+          if (cleaned.includes('.') && cleaned.includes(',')) {
+            // titik sebagai ribuan, koma sebagai desimal
+            cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+          } else if (cleaned.includes('.')) {
+            const parts = cleaned.split('.');
+            if (parts[parts.length - 1].length === 3) {
+              // Contoh: 150.000 -> ribuan
+              cleaned = cleaned.replace(/\./g, '');
+            } else if (parts[parts.length - 1].length === 2) {
+              // Contoh: 150.50 -> desimal
+              cleaned = parts.slice(0, -1).join('') + '.' + parts[parts.length - 1];
+            } else {
+              cleaned = cleaned.replace(/\./g, '');
+            }
+          } else if (cleaned.includes(',')) {
+            const parts = cleaned.split(',');
+            if (parts[parts.length - 1].length === 3) {
+              // Format eropa/indo ribuan: 150,000
+              cleaned = cleaned.replace(/,/g, '');
+            } else {
+              // format desimal
+              cleaned = parts.slice(0, -1).join('') + '.' + parts[parts.length - 1];
+            }
+          }
+
+          const parsed = parseFloat(cleaned);
+          if (!isNaN(parsed) && parsed > 0 && parsed < 500000000) {
+            matches.push(parsed);
+          }
+        }
+        return matches;
+      };
+
+      // 1. Cari baris yang mengandung keyword TOTAL terlebih dahulu
+      let foundTotalKeyword = false;
+      for (let i = 0; i < lines.length; i++) {
+        const lineUpper = lines[i].toUpperCase();
+        for (const kw of totalKeywords) {
+          if (lineUpper.includes(kw)) {
+            // Cek angka pada baris yang sama
+            const lineNumbers = extractNumbersFromString(lines[i]);
+            if (lineNumbers.length > 0) {
+              detectedAmount = Math.max(...lineNumbers);
+              foundTotalKeyword = true;
+              break;
+            }
+            // Jika tidak ada di baris yang sama, cek baris tepat di bawahnya (+1)
+            if (i + 1 < lines.length) {
+              const nextLineNumbers = extractNumbersFromString(lines[i + 1]);
+              if (nextLineNumbers.length > 0) {
+                detectedAmount = Math.max(...nextLineNumbers);
+                foundTotalKeyword = true;
+                break;
+              }
+            }
+          }
+        }
+        if (foundTotalKeyword) break;
+      }
+
+      // 2. Fallback Heuristik: Ambil angka terbesar yang masuk akal dari seluruh teks struk
+      if (detectedAmount === 0) {
+        const allCandidates = [];
+        for (const line of lines) {
+          const nums = extractNumbersFromString(line);
+          allCandidates.push(...nums);
+        }
+        if (allCandidates.length > 0) {
+          // Filter angka seperti nomor struk atau tanggal (misal 2026)
+          const filtered = allCandidates.filter((n) => n > 500 && n !== 2024 && n !== 2025 && n !== 2026);
+          detectedAmount = filtered.length > 0 ? Math.max(...filtered) : Math.max(...allCandidates);
+        }
+      }
+
+      // --- D. Auto-Kategori Heuristik Berdasarkan Keyword Teks ---
+      const fullTextUpper = rawText.toUpperCase();
+      let category = 'groceries'; // default
+
+      if (
+        fullTextUpper.includes('RESTO') ||
+        fullTextUpper.includes('CAFE') ||
+        fullTextUpper.includes('KOPI') ||
+        fullTextUpper.includes('WARUNG') ||
+        fullTextUpper.includes('FOOD') ||
+        fullTextUpper.includes('KFC') ||
+        fullTextUpper.includes('MCDONALD') ||
+        fullTextUpper.includes('BAKSO') ||
+        fullTextUpper.includes('MIE')
+      ) {
+        category = 'food';
+      } else if (
+        fullTextUpper.includes('SPBU') ||
+        fullTextUpper.includes('PERTAMINA') ||
+        fullTextUpper.includes('SHELL') ||
+        fullTextUpper.includes('PARKIR') ||
+        fullTextUpper.includes('GRAB') ||
+        fullTextUpper.includes('GOJEK') ||
+        fullTextUpper.includes('TOLL') ||
+        fullTextUpper.includes('TOL')
+      ) {
+        category = 'transport';
+      } else if (
+        fullTextUpper.includes('APOTEK') ||
+        fullTextUpper.includes('PHARMACY') ||
+        fullTextUpper.includes('KIMIA FARMA') ||
+        fullTextUpper.includes('GUARDIAN') ||
+        fullTextUpper.includes('WATSON') ||
+        fullTextUpper.includes('KLINIK') ||
+        fullTextUpper.includes('DOKTER')
+      ) {
+        category = 'health';
+      } else if (
+        fullTextUpper.includes('PLN') ||
+        fullTextUpper.includes('LISTRIK') ||
+        fullTextUpper.includes('TELKOM') ||
+        fullTextUpper.includes('INDIHOME') ||
+        fullTextUpper.includes('PBB') ||
+        fullTextUpper.includes('AIR') ||
+        fullTextUpper.includes('PULSA')
+      ) {
+        category = 'utilities';
+      } else if (
+        fullTextUpper.includes('BIOSKOP') ||
+        fullTextUpper.includes('XXI') ||
+        fullTextUpper.includes('CGV') ||
+        fullTextUpper.includes('CINEMA') ||
+        fullTextUpper.includes('KARAOKE') ||
+        fullTextUpper.includes('GAME')
+      ) {
+        category = 'entertainment';
+      } else if (
+        fullTextUpper.includes('MALL') ||
+        fullTextUpper.includes('FASHION') ||
+        fullTextUpper.includes('ZARA') ||
+        fullTextUpper.includes('UNIQLO') ||
+        fullTextUpper.includes('H&M') ||
+        fullTextUpper.includes('SEPATU')
+      ) {
+        category = 'shopping';
+      } else if (
+        fullTextUpper.includes('INDOMARET') ||
+        fullTextUpper.includes('ALFAMART') ||
+        fullTextUpper.includes('SUPERINDO') ||
+        fullTextUpper.includes('HYPERMART') ||
+        fullTextUpper.includes('TRANSMART') ||
+        fullTextUpper.includes('FARMERS')
+      ) {
+        category = 'groceries';
+      }
+
+      return {
+        merchant,
+        amount: detectedAmount,
+        date,
+        category,
+        confidence: detectedAmount > 0 ? 0.9 : 0.4,
+        rawLines: lines
+      };
+    };
+
+    // ==========================================
+    // 4. FORMATTERS & HELPER FUNCTIONS
+    // ==========================================
+    const formatIDR = (num) => {
+      return new Intl.NumberFormat('id-ID', {
+        style: 'currency',
+        currency: 'IDR',
+        maximumFractionDigits: 0
+      }).format(num || 0);
+    };
+
+    const formatDate = (dateStr) => {
+      if (!dateStr) return '-';
+      try {
+        const d = new Date(dateStr);
+        return new Intl.DateTimeFormat('id-ID', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric'
+        }).format(d);
+      } catch {
+        return dateStr;
+      }
+    };
+
+    // ==========================================
+    // 5. MAIN REACT APPLICATION COMPONENT
+    // ==========================================
+    function App() {
+      // Lazy initialization state dari LocalStorage
+      const [transactions, setTransactions] = useState(() => {
+        try {
+          const saved = localStorage.getItem(INITIAL_STORAGE_KEY);
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed)) return parsed;
+          }
+        } catch (e) {
+          console.error('Failed to load transactions from localStorage:', e);
+        }
+        return DEFAULT_TRANSACTIONS;
+      });
+
+      // Save sync ke LocalStorage saat data berubah
+      useEffect(() => {
+        try {
+          localStorage.setItem(INITIAL_STORAGE_KEY, JSON.stringify(transactions));
+        } catch (e) {
+          console.error('Failed to persist transactions:', e);
+        }
+      }, [transactions]);
+
+      // State Filter & UI Tab
+      const [searchQuery, setSearchQuery] = useState('');
+      const [selectedFilterCategory, setSelectedFilterCategory] = useState('all');
+      const [selectedFilterType, setSelectedFilterType] = useState('all');
+
+      // OCR & Processing State
+      const [isProcessingOcr, setIsProcessingOcr] = useState(false);
+      const [ocrProgress, setOcrProgress] = useState(0);
+      const [ocrStatusText, setOcrStatusText] = useState('');
+      const [reviewModalData, setReviewModalData] = useState(null); // data to review
+      const [isManualModalOpen, setIsManualModalOpen] = useState(false);
+      const [editingTransaction, setEditingTransaction] = useState(null);
+
+      // File input ref
+      const fileInputRef = useRef(null);
+      const cameraInputRef = useRef(null);
+
+      // Re-trigger Lucide Icons rendering on DOM changes
+      useEffect(() => {
+        if (window.lucide) {
+          window.lucide.createIcons();
+        }
+      });
+
+      // --- DERIVED METRICS ---
+      const summaryMetrics = useMemo(() => {
+        let totalIncome = 0;
+        let totalExpense = 0;
+
+        for (const tx of transactions) {
+          if (tx.type === 'income') {
+            totalIncome += Number(tx.amount || 0);
+          } else {
+            totalExpense += Number(tx.amount || 0);
+          }
+        }
+
+        return {
+          totalIncome,
+          totalExpense,
+          balance: totalIncome - totalExpense,
+          totalCount: transactions.length
+        };
+      }, [transactions]);
+
+      // Category breakdown
+      const categoryBreakdown = useMemo(() => {
+        const map = {};
+        CATEGORIES.forEach((c) => (map[c.id] = { ...c, total: 0, count: 0 }));
+
+        transactions
+          .filter((t) => t.type === 'expense')
+          .forEach((t) => {
+            if (map[t.category]) {
+              map[t.category].total += Number(t.amount || 0);
+              map[t.category].count += 1;
+            } else if (map['others']) {
+              map['others'].total += Number(t.amount || 0);
+              map['others'].count += 1;
+            }
+          });
+
+        return Object.values(map)
+          .filter((c) => c.total > 0)
+          .sort((a, b) => b.total - a.total);
+      }, [transactions]);
+
+      // Filtered Transactions
+      const filteredTransactions = useMemo(() => {
+        return transactions
+          .filter((tx) => {
+            const matchesSearch =
+              (tx.title && tx.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
+              (tx.notes && tx.notes.toLowerCase().includes(searchQuery.toLowerCase()));
+            const matchesCategory =
+              selectedFilterCategory === 'all' || tx.category === selectedFilterCategory;
+            const matchesType =
+              selectedFilterType === 'all' || tx.type === selectedFilterType;
+            return matchesSearch && matchesCategory && matchesType;
+          })
+          .sort((a, b) => new Date(b.date) - new Date(a.date));
+      }, [transactions, searchQuery, selectedFilterCategory, selectedFilterType]);
+
+      // ==========================================
+      // OCR HANDLING PIPELINE
+      // ==========================================
+      const handleImageSelect = async (file) => {
+        if (!file) return;
+
+        if (!file.type.startsWith('image/')) {
+          alert('Mohon pilih file gambar yang valid (JPG, PNG, WebP).');
+          return;
+        }
+
+        try {
+          setIsProcessingOcr(true);
+          setOcrProgress(5);
+          setOcrStatusText('Melakukan pra-pemrosesan gambar & optimasi kontras...');
+
+          // Step 1: Pre-process canvas
+          const { processedDataUrl, originalDataUrl } = await preprocessImage(file);
+          setOcrProgress(25);
+          setOcrStatusText('Menginisialisasi Worker Tesseract OCR...');
+
+          // Step 2: Tesseract OCR Engine Call
+          const { data } = await Tesseract.recognize(
+            processedDataUrl,
+            'ind+eng', // IDN + ENG language models
+            {
+              logger: (m) => {
+                if (m.status === 'recognizing text') {
+                  const progressValue = 25 + Math.round(m.progress * 65);
+                  setOcrProgress(progressValue);
+                  setOcrStatusText(`Mengekstrak teks struk... ${Math.round(m.progress * 100)}%`);
+                }
+              }
+            }
+          );
+
+          setOcrProgress(92);
+          setOcrStatusText('Menjalankan algoritma heuristik & regex nominal...');
+
+          // Step 3: Parse extracted text via Regex & Heuristics
+          const parsedResult = parseReceiptText(data.text);
+          setOcrProgress(100);
+
+          // Step 4: Open Review Modal for User Confirmation
+          setTimeout(() => {
+            setIsProcessingOcr(false);
+            setReviewModalData({
+              title: parsedResult.merchant,
+              amount: parsedResult.amount,
+              date: parsedResult.date,
+              category: parsedResult.category,
+              type: 'expense',
+              notes: `Parsed via OCR (Confidence: ${(parsedResult.confidence * 100).toFixed(0)}%)`,
+              rawText: data.text,
+              imagePreview: originalDataUrl
+            });
+          }, 400);
+
+        } catch (error) {
+          console.error('OCR Processing Error:', error);
+          setIsProcessingOcr(false);
+          alert('Gagal memproses struk belanja. Silakan coba gambar dengan pencahayaan lebih baik atau masukkan transaksi secara manual.');
+        } finally {
+          if (fileInputRef.current) fileInputRef.current.value = '';
+          if (cameraInputRef.current) cameraInputRef.current.value = '';
+        }
+      };
+
+      // ==========================================
+      // TRANSACTION CRUD HANDLERS
+      // ==========================================
+      const handleSaveTransaction = (transactionData) => {
+        if (editingTransaction) {
+          // Update
+          setTransactions((prev) =>
+            prev.map((t) => (t.id === editingTransaction.id ? { ...transactionData, id: t.id } : t))
+          );
+          setEditingTransaction(null);
+        } else {
+          // Create
+          const newTx = {
+            ...transactionData,
+            id: 'tx-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4)
+          };
+          setTransactions((prev) => [newTx, ...prev]);
+        }
+        setReviewModalData(null);
+        setIsManualModalOpen(false);
+      };
+
+      const handleDeleteTransaction = (id) => {
+        if (confirm('Apakah Anda yakin ingin menghapus transaksi ini?')) {
+          setTransactions((prev) => prev.filter((t) => t.id !== id));
+        }
+      };
+
+      const handleClearAll = () => {
+        if (confirm('Hapus seluruh riwayat transaksi? Data lokal akan direset.')) {
+          setTransactions([]);
+        }
+      };
+
+      return (
+        <div className="min-h-screen flex flex-col">
+          {/* TOP NAVBAR */}
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-indigo-500 flex items-center justify-center text-white shadow-md shadow-brand-500/20">
+                  <i data-lucide="scan-line" className="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h1 className="font-extrabold text-lg text-slate-900 leading-tight tracking-tight">
+                    SmartReceipt <span className="text-brand-600 font-bold">Tracker</span>
+                  </h1>
+                  <p className="text-xs text-slate-500 font-medium">Smart Money & Receipt OCR</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 sm:gap-3">
+                <button
+                  onClick={() => {
+                    setEditingTransaction(null);
+                    setIsManualModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-3 py-2 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                >
+                  <i data-lucide="plus-circle" className="w-4 h-4 text-slate-500"></i>
+                  <span className="hidden sm:inline">Manual Input</span>
+                </button>
+
+                <button
+                  onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 rounded-lg shadow-sm hover:shadow transition-all"
+                >
+                  <i data-lucide="camera" className="w-4 h-4"></i>
+                  <span>Scan Struk</span>
+                </button>
+
+                {/* Hidden File Inputs */}
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={(e) => e.target.files && handleImageSelect(e.target.files[0])}
+                  accept="image/*"
+                  className="hidden"
+                />
+                <input
+                  type="file"
+                  ref={cameraInputRef}
+                  onChange={(e) => e.target.files && handleImageSelect(e.target.files[0])}
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                />
+              </div>
+            </div>
+          </header>
+
+          {/* MAIN CONTENT CONTAINER */}
+          <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
+            
+            {/* OCR LOADING OVERLAY / PROGRESS BAR */}
+            {isProcessingOcr && (
+              <div className="p-6 bg-white border border-brand-200 rounded-2xl shadow-lg ring-4 ring-brand-500/10 transition-all animate-pulse">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-brand-100 text-brand-600 flex items-center justify-center animate-spin">
+                      <i data-lucide="loader-2" className="w-5 h-5"></i>
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Memproses Struk Belanja</h4>
+                      <p className="text-xs text-slate-500">{ocrStatusText}</p>
+                    </div>
+                  </div>
+                  <span className="text-sm font-bold text-brand-600">{ocrProgress}%</span>
+                </div>
+                <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+                  <div
+                    className="bg-gradient-to-r from-brand-500 to-indigo-600 h-2.5 rounded-full transition-all duration-300 ease-out"
+                    style={{ width: `${ocrProgress}%` }}
+                  ></div>
+                </div>
+              </div>
+            )}
+
+            {/* SCAN DROPZONE HERO (Mobile / Desktop Friendly) */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              
+              {/* DROPZONE BANNER */}
+              <div className="md:col-span-3 bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 text-white rounded-2xl p-6 sm:p-8 shadow-xl relative overflow-hidden">
+                <div className="absolute -right-8 -bottom-8 w-64 h-64 bg-brand-500/10 rounded-full blur-3xl pointer-events-none"></div>
+                <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+                  <div className="space-y-2 max-w-xl">
+                    <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-brand-500/20 text-brand-300 text-xs font-semibold uppercase tracking-wider border border-brand-400/20">
+                      <i data-lucide="sparkles" className="w-3.5 h-3.5"></i>
+                      Client-Side OCR Neural Engine
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+                      Pindai Struk, Catat Otomatis
+                    </h2>
+                    <p className="text-sm text-slate-300 leading-relaxed">
+                      Upload foto struk supermarket, resto, atau SPBU. Sistem akan mengekstrak nama merchant, tanggal, nominal total, dan mengkategorikannya secara cerdas tanpa kirim data ke server luar.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+                    <button
+                      onClick={() => cameraInputRef.current && cameraInputRef.current.click()}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-lg shadow-emerald-500/25 transition-all transform active:scale-95"
+                    >
+                      <i data-lucide="camera" className="w-5 h-5"></i>
+                      <span>Foto Kamera</span>
+                    </button>
+                    <button
+                      onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold text-sm backdrop-blur-xs transition-all transform active:scale-95"
+                    >
+                      <i data-lucide="upload-cloud" className="w-5 h-5"></i>
+                      <span>Upload File</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* METRIC CARD: TOTAL SALDO */}
+              <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-bold uppercase tracking-wider">Sisa Saldo</span>
+                  <div className={`p-2 rounded-xl ${summaryMetrics.balance >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
+                    <i data-lucide="wallet" className="w-5 h-5"></i>
+                  </div>
+                </div>
+                <div>
+                  <h3 className={`text-2xl font-black tracking-tight ${summaryMetrics.balance >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>
+                    {formatIDR(summaryMetrics.balance)}
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">Total {summaryMetrics.totalCount} transaksi tercatat</p>
+                </div>
+              </div>
+
+              {/* METRIC CARD: TOTAL PEMASUKAN */}
+              <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">Total Pemasukan</span>
+                  <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
+                    <i data-lucide="arrow-down-left" className="w-5 h-5"></i>
+                  </div>
+                </div>
+                <div>
+                  <h3 className="text-2xl font-black tracking-tight text-emerald-600">
+                    {formatIDR(summaryMetrics.totalIncome)}
+                  </h3>
+                  <p className="text-xs text-emerald-600/70 mt-1">Arus kas masuk</p>
+                </div>
+              </div>
+
+              {/* METRIC CARD: TOTAL PENGELUARAN */}
+              <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-rose-700">Total Pengeluaran</span>
+                  <div className="p-2 rounded-xl bg-rose-50 text-rose-600">
+                    <i data-lucide="arrow-up-right" className="w-5 h-5"></i>
+                  </div>
+                </div>
+                <div>
+                  <h3 className="text-2xl font-black tracking-tight text-rose-600">
+                    {formatIDR(summaryMetrics.totalExpense)}
+                  </h3>
+                  <p className="text-xs text-rose-600/70 mt-1">Arus kas keluar</p>
+                </div>
+              </div>
+            </div>
+
+            {/* SPLIT SECTION: EXPENSE BREAKDOWN & RECENT TRANSACTIONS */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
+              
+              {/* LEFT COLUMN: CATEGORY INSIGHTS */}
+              <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-base">Distribusi Kategori</h3>
+                    <p className="text-xs text-slate-500">Berdasarkan total pengeluaran</p>
+                  </div>
+                  <i data-lucide="pie-chart" className="w-5 h-5 text-slate-400"></i>
+                </div>
+
+                {categoryBreakdown.length === 0 ? (
+                  <div className="text-center py-8 text-slate-400 text-sm">
+                    Belum ada data pengeluaran.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {categoryBreakdown.map((cat) => {
+                      const percentage = summaryMetrics.totalExpense > 0
+                        ? Math.round((cat.total / summaryMetrics.totalExpense) * 100)
+                        : 0;
+                      return (
+                        <div key={cat.id} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs font-semibold">
+                            <span className="text-slate-700">{cat.name} ({cat.count})</span>
+                            <span className="text-slate-900 font-bold">{formatIDR(cat.total)} ({percentage}%)</span>
+                          </div>
+                          <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
+                            <div
+                              className="bg-brand-600 h-2 rounded-full"
+                              style={{ width: `${percentage}%` }}
+                            ></div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="pt-4 border-t border-slate-100">
+                  <div className="bg-slate-50 rounded-xl p-3 text-xs text-slate-500 space-y-1">
+                    <p className="font-semibold text-slate-700">💡 Tips Hemat & OCR</p>
+                    <p>Pastikan struk berada di permukaan datar dengan cahaya terang agar nominal & tanggal terbaca 100% presisi.</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* RIGHT COLUMN: TRANSACTION TABLE & CONTROLS */}
+              <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-6">
+                
+                {/* TOOLBAR CONTROLS */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-base">Riwayat Transaksi</h3>
+                    <p className="text-xs text-slate-500">Kelola dan telusuri transaksi Anda</p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {transactions.length > 0 && (
+                      <button
+                        onClick={handleClearAll}
+                        className="text-xs font-medium text-rose-600 hover:text-rose-700 px-2.5 py-1.5 rounded-lg hover:bg-rose-50 transition-colors"
+                      >
+                        Reset Data
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* SEARCH & FILTERS */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="relative">
+                    <i data-lucide="search" className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                    <input
+                      type="text"
+                      placeholder="Cari merchant / catatan..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                    />
+                  </div>
+
+                  <div>
+                    <select
+                      value={selectedFilterCategory}
+                      onChange={(e) => setSelectedFilterCategory(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                    >
+                      <option value="all">Semua Kategori</option>
+                      {CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <select
+                      value={selectedFilterType}
+                      onChange={(e) => setSelectedFilterType(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                    >
+                      <option value="all">Semua Jenis Arus</option>
+                      <option value="expense">Pengeluaran (-)</option>
+                      <option value="income">Pemasukan (+)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* TRANSACTION LIST */}
+                <div className="space-y-3">
+                  {filteredTransactions.length === 0 ? (
+                    <div className="text-center py-12 border-2 border-dashed border-slate-200 rounded-2xl">
+                      <div className="w-12 h-12 mx-auto mb-3 rounded-full bg-slate-100 flex items-center justify-center text-slate-400">
+                        <i data-lucide="inbox" className="w-6 h-6"></i>
+                      </div>
+                      <p className="text-sm font-semibold text-slate-700">Tidak ada transaksi yang cocok</p>
+                      <p className="text-xs text-slate-400 mt-1">Coba sesuaikan kata kunci pencarian atau filter.</p>
+                    </div>
+                  ) : (
+                    filteredTransactions.map((tx) => {
+                      const catInfo = CATEGORIES.find((c) => c.id === tx.category) || CATEGORIES[CATEGORIES.length - 1];
+                      const isIncome = tx.type === 'income';
+
+                      return (
+                        <div
+                          key={tx.id}
+                          className="flex items-center justify-between p-3.5 sm:p-4 rounded-xl border border-slate-100 hover:border-slate-300 hover:shadow-xs bg-white transition-all group"
+                        >
+                          <div className="flex items-center gap-3.5">
+                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${catInfo.color}`}>
+                              <i data-lucide={catInfo.icon || 'Tag'} className="w-5 h-5"></i>
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <h4 className="text-sm font-bold text-slate-900">{tx.title}</h4>
+                                {tx.source === 'ocr' && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-brand-50 text-brand-700 border border-brand-200">
+                                    <i data-lucide="scan" className="w-2.5 h-2.5"></i>
+                                    OCR
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
+                                <span>{formatDate(tx.date)}</span>
+                                <span>•</span>
+                                <span>{catInfo.name}</span>
+                                {tx.notes && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="truncate max-w-[120px] sm:max-w-[200px]">{tx.notes}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <div className="text-right">
+                              <p className={`text-sm sm:text-base font-black ${isIncome ? 'text-emerald-600' : 'text-slate-900'}`}>
+                                {isIncome ? '+' : '-'}{formatIDR(tx.amount)}
+                              </p>
+                            </div>
+
+                            <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                              <button
+                                onClick={() => {
+                                  setEditingTransaction(tx);
+                                  setIsManualModalOpen(true);
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg"
+                                title="Edit Transaksi"
+                              >
+                                <i data-lucide="pencil" className="w-4 h-4"></i>
+                              </button>
+                              <button
+                                onClick={() => handleDeleteTransaction(tx.id)}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                                title="Hapus Transaksi"
+                              >
+                                <i data-lucide="trash-2" className="w-4 h-4"></i>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          </main>
+
+          {/* FOOTER */}
+          <footer className="bg-white border-t border-slate-200 py-6 mt-12 text-center text-xs text-slate-400">
+            <div className="max-w-6xl mx-auto px-4">
+              <p>SmartReceipt Tracker &copy; 2026 • Client-Side OCR & Heuristic Financial Engine</p>
+            </div>
+          </footer>
+
+          {/* ==========================================
+              MODAL: REVIEW & KONFIRMASI HASIL OCR
+              ========================================== */}
+          {reviewModalData && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+              <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+                
+                {/* Modal Header */}
+                <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg bg-brand-100 text-brand-700 flex items-center justify-center">
+                      <i data-lucide="check-check" className="w-4 h-4"></i>
+                    </div>
+                    <h3 className="font-bold text-slate-900 text-base">Konfirmasi Hasil Scan Struk</h3>
+                  </div>
+                  <button
+                    onClick={() => setReviewModalData(null)}
+                    className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200"
+                  >
+                    <i data-lucide="x" className="w-5 h-5"></i>
+                  </button>
+                </div>
+
+                {/* Modal Body */}
+                <div className="p-6 overflow-y-auto custom-scrollbar space-y-6 flex-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                    
+                    {/* Left: Thumbnail Preview */}
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold uppercase tracking-wider text-slate-500">Preview Struk Asli</label>
+                      <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-100 max-h-64 flex items-center justify-center">
+                        {reviewModalData.imagePreview ? (
+                          <img
+                            src={reviewModalData.imagePreview}
+                            alt="Receipt Preview"
+                            className="w-full h-auto object-contain max-h-64"
+                          />
+                        ) : (
+                          <div className="p-8 text-xs text-slate-400">Tidak ada gambar</div>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400">Pastikan data di formulir sesuai dengan struk di atas.</p>
+                    </div>
+
+                    {/* Right: Editable Form */}
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                          Nama Merchant / Tempat
+                        </label>
+                        <input
+                          type="text"
+                          value={reviewModalData.title}
+                          onChange={(e) => setReviewModalData({ ...reviewModalData, title: e.target.value })}
+                          className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                          placeholder="cth. Indomaret, Shell, KFC"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                          Total Pembayaran (Rp)
+                        </label>
+                        <input
+                          type="number"
+                          value={reviewModalData.amount}
+                          onChange={(e) => setReviewModalData({ ...reviewModalData, amount: Number(e.target.value) })}
+                          className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                          Tanggal Transaksi
+                        </label>
+                        <input
+                          type="date"
+                          value={reviewModalData.date}
+                          onChange={(e) => setReviewModalData({ ...reviewModalData, date: e.target.value })}
+                          className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                          Kategori Pengeluaran
+                        </label>
+                        <select
+                          value={reviewModalData.category}
+                          onChange={(e) => setReviewModalData({ ...reviewModalData, category: e.target.value })}
+                          className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                        >
+                          {CATEGORIES.filter((c) => c.id !== 'income').map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                          Catatan Tambahan
+                        </label>
+                        <input
+                          type="text"
+                          value={reviewModalData.notes}
+                          onChange={(e) => setReviewModalData({ ...reviewModalData, notes: e.target.value })}
+                          className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                          placeholder="Rincian item atau keterangan"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Modal Footer Actions */}
+                <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3">
+                  <button
+                    onClick={() => setReviewModalData(null)}
+                    className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-xl transition-colors"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    onClick={() => handleSaveTransaction({ ...reviewModalData, source: 'ocr' })}
+                    className="px-5 py-2 text-sm font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-xl shadow-sm transition-all"
+                  >
+                    Simpan ke Riwayat
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==========================================
+              MODAL: MANUAL TRANSACTION INPUT / EDIT
+              ========================================== */}
+          {isManualModalOpen && (
+            <ManualTransactionModal
+              initialData={editingTransaction}
+              onClose={() => {
+                setIsManualModalOpen(false);
+                setEditingTransaction(null);
+              }}
+              onSave={handleSaveTransaction}
+            />
+          )}
+        </div>
+      );
+    }
+
+    // ==========================================
+    // 6. COMPONENT: MANUAL TRANSACTION MODAL
+    // ==========================================
+    function ManualTransactionModal({ initialData, onClose, onSave }) {
+      const [formData, setFormData] = useState({
+        title: initialData ? initialData.title : '',
+        amount: initialData ? initialData.amount : '',
+        date: initialData ? initialData.date : new Date().toISOString().split('T')[0],
+        type: initialData ? initialData.type : 'expense',
+        category: initialData ? initialData.category : 'food',
+        notes: initialData ? initialData.notes : '',
+        source: initialData ? initialData.source : 'manual'
+      });
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!formData.title || !formData.amount) {
+          alert('Mohon isi judul transaksi dan nominal.');
+          return;
+        }
+        onSave({
+          ...formData,
+          amount: Number(formData.amount)
+        });
+      };
+
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="font-bold text-slate-900 text-base">
+                {initialData ? 'Edit Transaksi' : 'Tambah Transaksi Manual'}
+              </h3>
+              <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200">
+                <i data-lucide="x" className="w-5 h-5"></i>
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+              {/* Type Selector (Pemasukan / Pengeluaran) */}
+              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, type: 'expense', category: 'food' })}
+                  className={`py-2 text-xs font-bold rounded-lg transition-all ${formData.type === 'expense' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  Pengeluaran (-)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, type: 'income', category: 'income' })}
+                  className={`py-2 text-xs font-bold rounded-lg transition-all ${formData.type === 'income' ? 'bg-white text-emerald-600 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  Pemasukan (+)
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Deskripsi / Nama Merchant
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={formData.title}
+                  onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+                  placeholder="cth. Nasi Padang, Gaji Kantor, Token Listrik"
+                  className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Nominal (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    value={formData.amount}
+                    onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
+                    placeholder="50000"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl font-bold focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Tanggal
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={formData.date}
+                    onChange={(e) => setFormData({ ...formData, date: e.target.value })}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Kategori
+                </label>
+                <select
+                  value={formData.category}
+                  onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                  className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                >
+                  {formData.type === 'income' ? (
+                    <option value="income">Pemasukan / Gaji</option>
+                  ) : (
+                    CATEGORIES.filter((c) => c.id !== 'income').map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Catatan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={formData.notes}
+                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                  placeholder="Catatan tambahan..."
+                  className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
+                />
+              </div>
+
+              <div className="pt-4 flex items-center justify-end gap-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 text-sm font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-xl shadow-sm transition-all"
+                >
+                  Simpan Transaksi
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      );
+    }
+
+    // Render App
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
